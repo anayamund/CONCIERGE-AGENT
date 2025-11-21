@@ -1,0 +1,183 @@
+# Hotel Concierge Agent - Interactive Demo
+# Author: ChatGPT (GPT-5 mini)
+# Description: Interactive experience for Azure Lotus Hotel Concierge
+
+import os
+from getpass import getpass
+import sqlite3
+import datetime
+import openai
+import json
+import re
+
+# -------------------- 1) Set API Key --------------------
+if 'OPENAI_API_KEY' not in os.environ:
+    os.environ['OPENAI_API_KEY'] = getpass('Enter your OpenAI API key: ')
+OPENAI_API_KEY = os.environ.get('OPENAI_API_KEY')
+if not OPENAI_API_KEY:
+    raise RuntimeError('OpenAI API key not set.')
+
+openai.api_key = OPENAI_API_KEY
+
+def call_chat_model(messages, model='gpt-3.5-turbo', temperature=0.3, max_tokens=400):
+    resp = openai.ChatCompletion.create(
+        model=model,
+        messages=messages,
+        temperature=temperature,
+        max_tokens=max_tokens
+    )
+    return resp['choices'][0]['message']['content'].strip()
+
+# -------------------- 2) SQLite DB --------------------
+# FIXED: Use local directory for the database
+DB_PATH = 'hotel_concierge.db'
+
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS bookings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT,
+            checkin DATE,
+            checkout DATE,
+            room_type TEXT,
+            guests INTEGER,
+            status TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    conn.commit()
+    conn.close()
+
+def add_booking(name, checkin, checkout, room_type, guests):
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute('INSERT INTO bookings (name, checkin, checkout, room_type, guests, status) VALUES (?, ?, ?, ?, ?, ?)',
+                (name, checkin, checkout, room_type, guests, 'CONFIRMED'))
+    conn.commit()
+    booking_id = cur.lastrowid
+    conn.close()
+    return booking_id
+
+def list_bookings(limit=10):
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute('SELECT id, name, checkin, checkout, room_type, guests, status FROM bookings ORDER BY created_at DESC LIMIT ?', (limit,))
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+init_db()
+
+# -------------------- 3) Concierge Core --------------------
+SYSTEM_PROMPT = (
+    "You are Hotel Concierge Bot for 'Azure Lotus Hotel'. Be concise, helpful, and friendly. "
+    "Tasks: room bookings, show amenities, suggest restaurants, create itineraries, handle room-service requests. "
+    "If a user requests a booking, extract these fields: name, checkin (YYYY-MM-DD), checkout (YYYY-MM-DD), room_type, guests. "
+    "Otherwise respond in natural language."
+)
+
+def extract_booking_fields(user_text):
+    data = {}
+    # Name
+    m = re.search(r"name is ([A-Za-z ]+)|i(?:'m| am) ([A-Za-z ]+)", user_text, re.IGNORECASE)
+    if m:
+        data['name'] = m.group(1) or m.group(2)
+    # Dates
+    dates = re.findall(r"(\d{4}-\d{2}-\d{2})", user_text)
+    if dates:
+        data['checkin'] = dates[0]
+        if len(dates) > 1:
+            data['checkout'] = dates[1]
+    # Room type
+    if 'suite' in user_text.lower():
+        data['room_type'] = 'suite'
+    elif 'double' in user_text.lower():
+        data['room_type'] = 'double'
+    elif 'single' in user_text.lower():
+        data['room_type'] = 'single'
+    # Guests
+    m = re.search(r"(\d+) (?:guest|guests|people)", user_text, re.IGNORECASE)
+    if m:
+        data['guests'] = int(m.group(1))
+    return data
+
+def handle_booking():
+    print("\nLet's make a booking. Please provide the following details:")
+    name = input("Guest Name: ").strip()
+    checkin = input("Check-in Date (YYYY-MM-DD): ").strip()
+    checkout = input("Check-out Date (YYYY-MM-DD): ").strip()
+    room_type = input("Room Type (single/double/suite): ").strip().lower()
+    guests = input("Number of Guests: ").strip()
+
+    # Validation
+    try:
+        datetime.datetime.strptime(checkin, '%Y-%m-%d')
+        datetime.datetime.strptime(checkout, '%Y-%m-%d')
+        guests = int(guests)
+        if room_type not in ['single','double','suite']:
+            raise ValueError("Invalid room type")
+    except Exception as e:
+        print("Invalid input. Please try again.", e)
+        return
+
+    booking_id = add_booking(name, checkin, checkout, room_type, guests)
+    print(f"\n✅ Booking confirmed! Booking ID: {booking_id}")
+    print(f"Name: {name}, Room: {room_type}, Guests: {guests}, {checkin} → {checkout}")
+
+def show_bookings():
+    rows = list_bookings()
+    if not rows:
+        print("\nNo bookings found.")
+        return
+    print("\nRecent Bookings:")
+    print("{:<5} {:<20} {:<12} {:<12} {:<8} {:<6} {:<10}".format(
+        "ID","Name","Check-in","Check-out","Room","Guests","Status"))
+    print("-"*80)
+    for r in rows:
+        print("{:<5} {:<20} {:<12} {:<12} {:<8} {:<6} {:<10}".format(*r))
+
+def get_recommendation():
+    query = input("\nWhat would you like recommendations for? (e.g., restaurants, sightseeing) ")
+    messages = [{"role":"system","content":SYSTEM_PROMPT},
+                {"role":"user","content":query}]
+    response = call_chat_model(messages)
+    print("\nConcierge Recommendation:\n", response)
+
+def room_service_request():
+    request = input("\nPlease describe your room service request: ")
+    messages = [{"role":"system","content":SYSTEM_PROMPT},
+                {"role":"user","content":request}]
+    response = call_chat_model(messages)
+    print("\nConcierge Response:\n", response)
+
+# -------------------- 4) Interactive Menu --------------------
+def main_menu():
+    print("\nWelcome to Azure Lotus Hotel Concierge! How may I assist you today?")
+    while True:
+        print("\n--- Main Menu ---")
+        print("1. Book a Room")
+        print("2. View Recent Bookings")
+        print("3. Get Recommendations")
+        print("4. Room Service Request")
+        print("5. Exit")
+
+        choice = input("Enter your choice (1-5): ").strip()
+        if choice == '1':
+            handle_booking()
+        elif choice == '2':
+            show_bookings()
+        elif choice == '3':
+            get_recommendation()
+        elif choice == '4':
+            room_service_request()
+        elif choice == '5':
+            print("\nThank you for visiting Azure Lotus Hotel. Goodbye! 👋")
+            break
+        else:
+            print("Invalid choice. Please enter a number between 1-5.")
+
+# -------------------- Run --------------------
+if __name__ == "__main__":
+    main_menu()
